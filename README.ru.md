@@ -6,12 +6,7 @@
 
 **Небольшой плеер с низкой задержкой для дешёвых USB-карт видеозахвата под macOS.**
 
-Написан, чтобы заставить работать стики на MACROSILICON **MS2130** — те самые,
-что определяются как `C1-2 USB3 Video` и без видимых причин залипают на 30 кадрах.
-
-[![Download](https://img.shields.io/github/v/release/IuriiRubtsov/captureview?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C&color=4C8EDA&style=for-the-badge)](../../releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/IuriiRubtsov/captureview/total?color=3DA639&style=for-the-badge)](../../releases)
-[![Stars](https://img.shields.io/github/stars/IuriiRubtsov/captureview?color=F0A500&style=for-the-badge)](../../stargazers)
+[![Downloads](https://img.shields.io/github/downloads/IuriiRubtsov/captureview/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9&color=3DA639&style=for-the-badge)](https://github.com/IuriiRubtsov/captureview/releases)
 [![License](https://img.shields.io/badge/%D0%BB%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F-MIT-555555?style=for-the-badge)](LICENSE)
 
 ![macOS 15+](https://img.shields.io/badge/macOS-15%2B-000000?logo=apple&logoColor=white)
@@ -92,7 +87,7 @@ CaptureView чинит всё перечисленное. Последние д�
 
 ## Установка
 
-Скачайте архив в [Releases](../../releases), распакуйте, положите `CaptureView.app`
+Скачайте архив в [Releases](https://github.com/IuriiRubtsov/captureview/releases), распакуйте, положите `CaptureView.app`
 в `/Applications` и снимите карантин:
 
 ```bash
@@ -177,13 +172,6 @@ xcode-select --install
 считает карту захвата камерой, поэтому он и горит.
 
 </details>
-
----
-
-## Про язык
-
-Интерфейс, лог и комментарии в коде — на английском, чтобы программой могли
-пользоваться и те, кто не читает по-русски. Эта страница равноправна с английской.
 
 ---
 

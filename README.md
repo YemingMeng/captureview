@@ -6,12 +6,7 @@
 
 **A small, low-latency macOS viewer for cheap USB HDMI capture sticks.**
 
-Written to make MACROSILICON **MS2130** sticks behave — the ones that show up as
-`C1-2 USB3 Video` and lock themselves to 30 fps for no visible reason.
-
-[![Download](https://img.shields.io/github/v/release/IuriiRubtsov/captureview?label=download&color=4C8EDA&style=for-the-badge)](../../releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/IuriiRubtsov/captureview/total?color=3DA639&style=for-the-badge)](../../releases)
-[![Stars](https://img.shields.io/github/stars/IuriiRubtsov/captureview?color=F0A500&style=for-the-badge)](../../stargazers)
+[![Downloads](https://img.shields.io/github/downloads/IuriiRubtsov/captureview/total?label=downloads&color=3DA639&style=for-the-badge)](https://github.com/IuriiRubtsov/captureview/releases)
 [![License](https://img.shields.io/badge/license-MIT-555555?style=for-the-badge)](LICENSE)
 
 ![macOS 15+](https://img.shields.io/badge/macOS-15%2B-000000?logo=apple&logoColor=white)
@@ -90,7 +85,7 @@ Good enough to play on. It will never match a cable straight to the TV.
 
 ## Install
 
-Download from [Releases](../../releases), unpack, move `CaptureView.app` to
+Download from [Releases](https://github.com/IuriiRubtsov/captureview/releases), unpack, move `CaptureView.app` to
 `/Applications`, then clear the quarantine flag:
 
 ```bash
