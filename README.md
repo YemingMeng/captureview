@@ -78,7 +78,9 @@ Good enough to play on. It will never match a cable straight to the TV.
 ## Requirements
 
 - **macOS 15 or newer** — uses `sampleBufferRenderer`
-- Apple Silicon or Intel; the binary is universal
+- Apple Silicon, or an Intel Mac new enough for macOS 15 — the binary is universal.
+  Only Apple Silicon has been tested; the Intel slice builds and should run, but nobody
+  has tried it. Reports either way are welcome.
 - Any UVC capture device should work, but only MS2130 has been tested
 
 ---
