@@ -1,0 +1,9 @@
+# Build output
+CaptureView.app/
+CaptureView.zip
+*.dSYM/
+
+# Context handoff notes between debugging sessions, not part of the project
+HANDOFF.md
+
+.DS_Store
