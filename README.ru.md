@@ -6,7 +6,7 @@
 
 **Небольшой плеер с низкой задержкой для дешёвых USB-карт видеозахвата под macOS.**
 
-[![Downloads](https://img.shields.io/github/downloads/IuriiRubtsov/captureview/total?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9&color=3DA639&style=for-the-badge)](https://github.com/IuriiRubtsov/captureview/releases)
+[![Download](https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-%D0%B4%D0%BB%D1%8F%20macOS-4C8EDA?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/IuriiRubtsov/captureview/releases/latest)
 [![License](https://img.shields.io/badge/%D0%BB%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F-MIT-555555?style=for-the-badge)](LICENSE)
 
 ![macOS 15+](https://img.shields.io/badge/macOS-15%2B-000000?logo=apple&logoColor=white)

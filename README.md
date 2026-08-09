@@ -6,7 +6,7 @@
 
 **A small, low-latency macOS viewer for cheap USB HDMI capture sticks.**
 
-[![Downloads](https://img.shields.io/github/downloads/IuriiRubtsov/captureview/total?label=downloads&color=3DA639&style=for-the-badge)](https://github.com/IuriiRubtsov/captureview/releases)
+[![Download](https://img.shields.io/badge/Download-for%20macOS-4C8EDA?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/IuriiRubtsov/captureview/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-555555?style=for-the-badge)](LICENSE)
 
 ![macOS 15+](https://img.shields.io/badge/macOS-15%2B-000000?logo=apple&logoColor=white)
