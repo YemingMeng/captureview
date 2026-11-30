@@ -125,8 +125,18 @@ and renders the icon into it. `package.sh` also makes a zip for copying to anoth
 | `Cmd+±` | Volume |
 | `Cmd+L` | Toggle the low-latency rendering path |
 
-Resolution and input device live in the **Video** and **Audio** menus. Everything is
-remembered between launches.
+Resolution and input device live in the **Video** and **Audio** menus.
+
+For an 11-inch M2 iPad Pro mirrored in landscape, **Video → Crop** shows the
+central picture (about 1392 × 972 pixels on a 1080p input). In a window it
+fits the preview height, so narrow windows can clip the sides. In full screen
+the whole picture fits within the display’s safe area, below the camera housing
+on MacBooks that have one. Crop is off at launch.
+
+The crop is calibrated specifically for the **11-inch M2 iPad Pro**. For other
+iPad screen sizes, measure the mirrored picture on your capture card, adjust
+the aspect ratio and height fraction in `PreviewView.visibleSourceSize` in
+`main.swift`, and test the result in both windowed and full-screen modes.
 
 ---
 

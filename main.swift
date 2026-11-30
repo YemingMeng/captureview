@@ -212,6 +212,10 @@ final class PreviewView: NSView {
     /// Direct path: we enqueue frames ourselves, flagged "display immediately".
     let displayLayer = AVSampleBufferDisplayLayer()
 
+    private let videoViewport = CALayer()
+    var sourceSize: CGSize? { didSet { needsLayout = true } }
+    var cropEnabled = false { didSet { needsLayout = true } }
+
     var lowLatency = true {
         didSet {
             previewLayer.isHidden = lowLatency
@@ -232,8 +236,10 @@ final class PreviewView: NSView {
         previewLayer.backgroundColor = NSColor.black.cgColor
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = NSColor.black.cgColor
-        layer?.addSublayer(previewLayer)
-        layer?.addSublayer(displayLayer)
+        videoViewport.masksToBounds = true
+        layer?.addSublayer(videoViewport)
+        videoViewport.addSublayer(previewLayer)
+        videoViewport.addSublayer(displayLayer)
         previewLayer.isHidden = true
     }
 
@@ -243,8 +249,7 @@ final class PreviewView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        previewLayer.frame = bounds
-        displayLayer.frame = bounds
+        layoutVideoLayers()
         CATransaction.commit()
     }
 
@@ -589,8 +594,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
                     // The pixel format stays in the log: the FourCC means nothing
                     // to a user, and the title bar is not the place for it.
                     self.baseTitle = "\(name) — \(dims.width)×\(dims.height)"
-                    self.window.contentAspectRatio = NSSize(width: Int(dims.width),
-                                                            height: Int(dims.height))
+                    self.preview.sourceSize = CGSize(width: Int(dims.width), height: Int(dims.height))
+                    self.updateWindowAspectRatio()
                 }
             }
         }
@@ -869,6 +874,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
         latency.target = self
         latency.state = lowLatency ? .on : .off
         videoMenu.addItem(latency)
+        addCropMenuItem()
 
         videoMenu.addItem(.separator())
         videoMenu.addItem(header("Resolution"))
@@ -1005,9 +1011,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     /// Sizes the window so one source pixel lands on exactly one screen pixel.
     @objc private func actualSize() {
-        guard let dims = lastDims else { return }
+        guard let visibleSize = preview.visibleSourceSize else { return }
         let scale = window.screen?.backingScaleFactor ?? 2.0
-        var size = NSSize(width: CGFloat(dims.width) / scale, height: CGFloat(dims.height) / scale)
+        var size = NSSize(width: visibleSize.width / scale, height: visibleSize.height / scale)
         // On a scale-1 display a 1920x1080 frame takes 1920x1080 points and does
         // not fit the working area, so the window would run off the edges. Scale it.
         if let visible = window.screen?.visibleFrame {
@@ -1033,6 +1039,84 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
         alert.messageText = title
         alert.informativeText = text
         alert.runModal()
+    }
+}
+
+// MARK: - 11-inch iPad Pro mirror crop
+
+extension PreviewView {
+    // Measured on the mirrored HDMI signal: the tablet image occupies the
+    // central 90% of the frame height, with the same margin above and below.
+    var visibleSourceSize: CGSize? {
+        guard let source = sourceSize else { return nil }
+        let aspect: CGFloat = 2388.0 / 1668
+        guard cropEnabled, source.width > source.height * aspect else { return source }
+        let height = source.height * 0.90
+        return CGSize(width: height * aspect, height: height)
+    }
+
+    private var fullScreenVideoArea: CGRect? {
+        guard let window, window.styleMask.contains(.fullScreen), let screen = window.screen else {
+            return nil
+        }
+        let frame = screen.frame
+        let insets = screen.safeAreaInsets
+        let safeFrame = CGRect(x: frame.minX + insets.left, y: frame.minY + insets.bottom,
+                               width: frame.width - insets.left - insets.right,
+                               height: frame.height - insets.top - insets.bottom)
+        // Intersect in view coordinates because AppKit may already have reserved the camera strip.
+        return safeAreaRect.intersection(convert(window.convertFromScreen(safeFrame), from: nil))
+    }
+
+    private func layoutVideoLayers() {
+        let fullScreenArea = fullScreenVideoArea
+        let area = fullScreenArea ?? bounds
+        guard !area.isEmpty else {
+            videoViewport.frame = .zero
+            return
+        }
+        var viewport = area
+        var video = CGRect(origin: .zero, size: area.size)
+        if let source = sourceSize, let visible = visibleSourceSize, visible != source,
+           visible.height > 0 {
+            let heightScale = area.height / visible.height
+            let scale = fullScreenArea != nil ? min(heightScale, area.width / visible.width) : heightScale
+            let width = min(area.width, visible.width * scale)
+            let height = visible.height * scale
+            viewport = CGRect(x: area.midX - width / 2, y: area.midY - height / 2,
+                              width: width, height: height)
+            let videoSize = CGSize(width: source.width * scale, height: source.height * scale)
+            video = CGRect(x: (width - videoSize.width) / 2,
+                           y: (height - videoSize.height) / 2,
+                           width: videoSize.width, height: videoSize.height)
+        }
+        videoViewport.frame = viewport
+        previewLayer.frame = video
+        displayLayer.frame = video
+    }
+}
+
+extension Controller {
+    func windowDidEnterFullScreen(_ notification: Notification) { preview.needsLayout = true }
+    func windowDidExitFullScreen(_ notification: Notification) { preview.needsLayout = true }
+    func windowDidChangeScreen(_ notification: Notification) { preview?.needsLayout = true }
+    func applicationDidChangeScreenParameters(_ notification: Notification) { preview?.needsLayout = true }
+
+    private func addCropMenuItem() {
+        let crop = videoMenu.addItem(withTitle: "Crop", action: #selector(toggleCrop(_:)), keyEquivalent: "")
+        crop.target = self
+        crop.state = preview.cropEnabled ? .on : .off
+        crop.toolTip = "Crop the HDMI padding around an 11-inch iPad Pro mirror."
+    }
+
+    private func updateWindowAspectRatio() {
+        if let size = preview.visibleSourceSize { window.contentAspectRatio = size }
+    }
+
+    @objc private func toggleCrop(_ sender: NSMenuItem) {
+        preview.cropEnabled.toggle()
+        updateWindowAspectRatio()
+        sender.state = preview.cropEnabled ? .on : .off
     }
 }
 
