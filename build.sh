@@ -59,10 +59,11 @@ PLIST
 # will not launch on an Intel Mac. The target is pinned to 15.0 rather than this
 # machine's version, so the binary runs on any macOS 15, not only an equally new one.
 FLAGS=(-O -framework AppKit -framework AVFoundation -framework CoreMedia)
+SOURCES=(main.swift MirrorEnhancement.swift CaptureMonitor.swift)
 BUILT=()
 for ARCH in arm64 x86_64; do
     if swiftc "${FLAGS[@]}" -target "$ARCH-apple-macos15.0" \
-        -o "/tmp/CaptureView-$ARCH" main.swift 2>/dev/null; then
+        -o "/tmp/CaptureView-$ARCH" "${SOURCES[@]}" 2>/dev/null; then
         BUILT+=("/tmp/CaptureView-$ARCH")
     else
         echo "warning: could not build the $ARCH slice, skipping"
@@ -71,7 +72,7 @@ done
 
 if [ ${#BUILT[@]} -eq 0 ]; then
     echo "error: no slice could be built"
-    swiftc "${FLAGS[@]}" -o "$APP/Contents/MacOS/CaptureView" main.swift
+    swiftc "${FLAGS[@]}" -o "$APP/Contents/MacOS/CaptureView" "${SOURCES[@]}"
     exit 1
 fi
 lipo -create "${BUILT[@]}" -output "$APP/Contents/MacOS/CaptureView"

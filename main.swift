@@ -293,6 +293,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
     // Frame counter: makes it obvious whether the rate is holding.
     private var frameOutput: AVCaptureVideoDataOutput?
     private let frameQueue = DispatchQueue(label: "captureview.frames")
+    // Main thread owns the menu state. Only frameQueue reads or replaces the processing closure.
+    private var enhancementID: UUID?
+    private var enhancementReady = false
+    private var enhanceFrame: ((CMSampleBuffer) -> Bool)?
+    private var captureMonitor: CaptureMonitor?  // frameQueue only
+    private let monitorLabel = NSTextField(wrappingLabelWithString: "")
+    private var monitorGeneration: UInt = 0
+    private var monitorEnabled: Bool { defaults.bool(forKey: "captureMonitor") }
     private var frameCount = 0
     private var lastTick = CFAbsoluteTimeGetCurrent()
     private var lastLoggedFPS = -100.0
@@ -402,6 +410,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
             self.rebuildAudioMenu()
         }
         preview.addSubview(hud)
+        configureMonitorLabel()
         window.center()
         window.setFrameAutosaveName("CaptureViewWindow")
         window.makeKeyAndOrderFront(nil)
@@ -425,6 +434,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     private func startVideo() {
+        stopEnhancement()
         guard let device = findVideoDevice() else {
             window.title = "CaptureView - no capture card found"
             logLine("no capture card found")
@@ -496,6 +506,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 self.setActiveFormat(wanted, on: device)
             }
             self.pinFrameRate(on: device)
+            let interval = self.fixedFrameInterval(device)
+            self.frameQueue.async { self.captureMonitor?.measurements.frameInterval = interval }
         }
         tuneWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
@@ -572,6 +584,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
         videoSession.commitConfiguration()
         defaults.set(videoSession.sessionPreset.rawValue, forKey: "preset")
+        resetCaptureMonitor(awaitingTuning: true)
         // Do NOT read the real resolution here: the preset is applied asynchronously
         // and activeFormat still holds the previous value at this point.
         // The true dimensions arrive with the first frame, see captureOutput.
@@ -581,8 +594,33 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
         rebuildVideoMenu()
     }
 
+    private func displayImmediately(_ sampleBuffer: CMSampleBuffer) {
+        // Flag the frame "display immediately": without it the layer queues
+        // frames by timestamp and holds the picture back for smoothness.
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer,
+                                                                    createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0 {
+            let item = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0),
+                                     to: CFMutableDictionary.self)
+            CFDictionarySetValue(item,
+                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        let renderer = preview.displayLayer.sampleBufferRenderer
+        if renderer.status == .failed {
+            renderer.flush()
+            logLine("direct output failed, stream restarted: "
+                    + (renderer.error?.localizedDescription ?? "no description"))
+        }
+        renderer.enqueue(sampleBuffer)
+    }
+
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
+        let captured = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        // Output timestamps use the capture session's synchronization clock.
+        let arrival = videoSession.synchronizationClock.map { (CMClockGetTime($0) - captured).seconds } ?? .nan
+        captureMonitor?.measurements.receive(pts: captured.seconds, latency: arrival)
         if let description = CMSampleBufferGetFormatDescription(sampleBuffer) {
             let dims = CMVideoFormatDescriptionGetDimensions(description)
             if dims.width != lastDims?.width || dims.height != lastDims?.height {
@@ -596,35 +634,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
                     self.baseTitle = "\(name) — \(dims.width)×\(dims.height)"
                     self.preview.sourceSize = CGSize(width: Int(dims.width), height: Int(dims.height))
                     self.updateWindowAspectRatio()
+                    if self.enhancementID != nil {
+                        if self.canEnhanceInput { self.startEnhancement() } else { self.stopEnhancement() }
+                    }
+                    self.rebuildVideoMenu()
                 }
             }
         }
-        if lowLatency {
-            // Flag the frame "display immediately": without it the layer queues
-            // frames by timestamp and holds the picture back for smoothness.
-            if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer,
-                                                                        createIfNecessary: true),
-               CFArrayGetCount(attachments) > 0 {
-                let item = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0),
-                                         to: CFMutableDictionary.self)
-                CFDictionarySetValue(item,
-                                     Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                                     Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
-            }
-            let renderer = preview.displayLayer.sampleBufferRenderer
-            if renderer.status == .failed {
-                renderer.flush()
-                logLine("direct output failed, stream restarted: "
-                        + (renderer.error?.localizedDescription ?? "no description"))
-            }
-            renderer.enqueue(sampleBuffer)
-        }
+        if lowLatency, enhanceFrame?(sampleBuffer) != true { displayImmediately(sampleBuffer) }
 
         // Time from the capture timestamp to the frame reaching us: the share
         // belonging to the card, USB and the system, which no app can shorten.
-        let captured = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
-        let arrival = CMTimeGetSeconds(CMTimeSubtract(hostNow, captured))
         if arrival.isFinite, arrival > 0, arrival < 1 {
             arrivalSum += arrival
             arrivalCount += 1
@@ -653,7 +673,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
             logLine(String(format: "stream: %.1f fps", fps))
         }
         DispatchQueue.main.async {
-            self.window.title = self.baseTitle + String(format: "  ·  %.1f fps", fps) + self.effectsWarning
+            guard self.videoDevice != nil else { return }
+            self.window.title = self.baseTitle + self.effectsWarning
         }
     }
 
@@ -795,9 +816,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
     @objc private func deviceDisconnected(_ notification: Notification) {
         guard let device = notification.object as? AVCaptureDevice else { return }
         if device.uniqueID == videoDevice?.uniqueID {
+            stopEnhancement()
             if let input = videoInput { videoSession.removeInput(input) }
             videoInput = nil
             videoDevice = nil
+            resetCaptureMonitor()
+            rebuildVideoMenu()
             baseTitle = "CaptureView - card disconnected"
             window.title = baseTitle
         }
@@ -875,6 +899,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
         latency.state = lowLatency ? .on : .off
         videoMenu.addItem(latency)
         addCropMenuItem()
+        addEnhancementMenuItem()
+        addMonitorMenuItem()
 
         videoMenu.addItem(.separator())
         videoMenu.addItem(header("Resolution"))
@@ -957,6 +983,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     @objc private func toggleLowLatency() {
+        stopEnhancement()
         lowLatency.toggle()
         preview.lowLatency = lowLatency
         // Keep the normal-path layer attached only while it is actually visible,
@@ -1116,7 +1143,152 @@ extension Controller {
     @objc private func toggleCrop(_ sender: NSMenuItem) {
         preview.cropEnabled.toggle()
         updateWindowAspectRatio()
-        sender.state = preview.cropEnabled ? .on : .off
+        if enhancementID != nil { startEnhancement() }
+        rebuildVideoMenu()
+    }
+}
+
+// MARK: - Capture monitor
+
+extension Controller {
+    private func configureMonitorLabel() {
+        monitorLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        monitorLabel.textColor = .white
+        monitorLabel.maximumNumberOfLines = 3
+        monitorLabel.wantsLayer = true
+        monitorLabel.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.75).cgColor
+        monitorLabel.layer?.cornerRadius = 4
+        monitorLabel.translatesAutoresizingMaskIntoConstraints = false
+        preview.addSubview(monitorLabel)
+        NSLayoutConstraint.activate([
+            monitorLabel.leadingAnchor.constraint(equalTo: preview.safeAreaLayoutGuide.leadingAnchor, constant: 10),
+            monitorLabel.bottomAnchor.constraint(equalTo: preview.safeAreaLayoutGuide.bottomAnchor, constant: -10)
+        ])
+        resetCaptureMonitor()
+    }
+
+    private func addMonitorMenuItem() {
+        let item = videoMenu.addItem(withTitle: "Capture Monitor", action: #selector(toggleCaptureMonitor), keyEquivalent: "")
+        item.target = self
+        item.state = monitorEnabled ? .on : .off
+    }
+
+    @objc private func toggleCaptureMonitor(_ sender: NSMenuItem) {
+        defaults.set(!monitorEnabled, forKey: "captureMonitor")
+        sender.state = monitorEnabled ? .on : .off
+        resetCaptureMonitor()
+    }
+
+    private func fixedFrameInterval(_ device: AVCaptureDevice?) -> Double? {
+        guard let device else { return nil }
+        let min = device.activeVideoMinFrameDuration
+        let max = device.activeVideoMaxFrameDuration
+        guard min == max, min.seconds.isFinite, min.seconds > 0 else { return nil }
+        return min.seconds
+    }
+
+    private func resetCaptureMonitor(awaitingTuning: Bool = false) {
+        monitorGeneration &+= 1
+        let generation = monitorGeneration
+        let enabled = monitorEnabled
+        let connected = videoDevice != nil
+        let interval = awaitingTuning ? nil : fixedFrameInterval(videoDevice)
+        monitorLabel.isHidden = !enabled
+        if enabled { monitorLabel.stringValue = connected ? "Measuring capture…" : "Waiting for capture…" }
+        frameQueue.async { [weak self] in
+            guard let self else { return }
+            self.captureMonitor = nil
+            guard enabled && connected else { return }
+            self.captureMonitor = CaptureMonitor(queue: self.frameQueue, frameInterval: interval) { [weak self] text in
+                DispatchQueue.main.async {
+                    guard let self, self.monitorGeneration == generation else { return }
+                    self.monitorLabel.stringValue = text
+                }
+            }
+        }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        guard let captureMonitor else { return }
+        let reason = CMGetAttachment(sampleBuffer, key: kCMSampleBufferAttachmentKey_DroppedFrameReason,
+                                     attachmentModeOut: nil) as? String
+        captureMonitor.measurements.drop(pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds,
+                                         discontinuity: reason == kCMSampleBufferDroppedFrameReason_Discontinuity as String)
+    }
+}
+
+// MARK: - Optional Apple super resolution
+
+extension Controller {
+    private var canEnhanceInput: Bool {
+        guard #available(macOS 26.0, *), let size = preview.sourceSize else { return false }
+        return videoDevice != nil && lowLatency && MirrorScaler.supportsInput(size)
+    }
+
+    private func addEnhancementMenuItem() {
+        var title = "Apple AI Super Resolution (1.5×)"
+        var available = false
+        if #available(macOS 26.0, *), MirrorEnhancement.isSupported {
+            if !canEnhanceInput {
+                title += " — requires 720p or 1080p and Low latency"
+            } else {
+                available = true
+                if enhancementID != nil, !enhancementReady { title += " — warming up…" }
+            }
+        } else {
+            title += " — unavailable on this Mac"
+        }
+        let item = videoMenu.addItem(withTitle: title,
+                                     action: available ? #selector(toggleEnhancement) : nil, keyEquivalent: "")
+        item.target = self
+        item.state = enhancementID == nil ? .off : .on
+    }
+
+    private func stopEnhancement() {
+        guard enhancementID != nil else { return }
+        enhancementID = nil
+        enhancementReady = false
+        frameQueue.async { self.enhanceFrame = nil }
+    }
+
+    @objc private func toggleEnhancement() {
+        if enhancementID != nil {
+            stopEnhancement()
+        } else {
+            startEnhancement()
+        }
+        rebuildVideoMenu()
+    }
+
+    private func startEnhancement() {
+        guard #available(macOS 26.0, *), canEnhanceInput, let source = preview.sourceSize,
+              let visible = preview.visibleSourceSize else { return }
+        enhancementReady = false
+        let id = UUID()
+        enhancementID = id
+        let enhancement = MirrorEnhancement(source: source, visible: visible, captureQueue: frameQueue, ready: {
+            DispatchQueue.main.async {
+                guard self.enhancementID == id else { return }
+                self.enhancementReady = true
+                self.rebuildVideoMenu()
+            }
+        }, display: { [weak self] enhanced in
+            guard let self else { return }
+            self.displayImmediately(enhanced)
+            self.captureMonitor?.measurements.aiOutputFrames += 1
+        }, dropped: { [weak self] in
+            self?.captureMonitor?.measurements.aiDrops += 1
+        }, failed: { error in
+            DispatchQueue.main.async {
+                guard self.enhancementID == id else { return }
+                self.stopEnhancement()
+                self.rebuildVideoMenu()
+                logLine("AI super resolution: \(error.localizedDescription)")
+                self.showError("AI Super Resolution unavailable", error.localizedDescription)
+            }
+        })
+        frameQueue.async { self.enhanceFrame = enhancement.submit }
     }
 }
 

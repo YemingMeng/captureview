@@ -46,13 +46,14 @@ CaptureView fixes all of them. The last two are the interesting ones —
 
 ## What it does
 
-- **1920×1080 at 60 fps**, uncompressed 4:2:2 — no upscaling, no MJPEG artefacts
+- **1920×1080 at 60 fps**, native uncompressed 4:2:2 capture
 - **Audio from the card** through your normal output, in a *separate* capture session
   so it cannot drag the frame rate down
 - **Never opens the microphone**, so Voice Isolation keeps working in OBS and Zoom
 - **Low-latency path** — frames go straight into an `AVSampleBufferDisplayLayer`
   flagged `DisplayImmediately`, skipping the buffering a preview layer does for smoothness
-- **Live fps counter** in the title bar
+- **Optional 1.5× Apple AI Super Resolution** for 720p and 1080p previews on supported Macs
+- **Optional capture monitor** for input fps, delivery latency and capture drops
 - **Auto-hiding volume slider** — drag it, or scroll over it
 - Survives unplugging and replugging the card
 - Forces **Center Stage** off and opts out of gesture-fired **Reactions**, because
@@ -102,7 +103,7 @@ Gatekeeper calls the app "damaged", which it is not.
 
 ## Build from source
 
-One Swift file, no dependencies, no Xcode project.
+Build with the macOS 26 SDK or newer. Only Apple system frameworks are required.
 
 ```bash
 xcode-select --install
@@ -127,6 +128,17 @@ and renders the icon into it. `package.sh` also makes a zip for copying to anoth
 
 Resolution and input device live in the **Video** and **Audio** menus.
 
+**Video → Capture Monitor** shows incoming fps and average time from the capture
+timestamp to the app’s video callback, updated once a second in windowed and
+full-screen previews. **Capture drops** counts frames AVFoundation reports as dropped.
+**Gaps** counts interruptions of unknown length and timestamp gaps longer than
+1.5 frame intervals when a fixed capture rate is negotiated. Totals reset when
+monitoring starts or the capture source or preset changes. Repeated pictures
+from the HDMI source count as delivered frames. **AI fps** measures enhanced frames
+sent to the preview. **AI drops** counts inputs skipped in the enhancement stage,
+including older pending frames replaced by fresher captures. Frames shown directly
+during model warm-up do not increment this count. The monitor is off by default.
+
 For an 11-inch M2 iPad Pro mirrored in landscape, **Video → Crop** shows the
 central picture (about 1392 × 972 pixels on a 1080p input). In a window it
 fits the preview height, so narrow windows can clip the sides. In full screen
@@ -137,6 +149,19 @@ The crop is calibrated specifically for the **11-inch M2 iPad Pro**. For other
 iPad screen sizes, measure the mirrored picture on your capture card, adjust
 the aspect ratio and height fraction in `PreviewView.visibleSourceSize` in
 `main.swift`, and test the result in both windowed and full-screen modes.
+
+On a supported Mac running macOS 26 or later, select **1280 × 720** or
+**1920 × 1080** and **Low latency**, then enable **Video → Apple AI Super
+Resolution (1.5×)**. Full-frame output is 1920 × 1080 from 720p, or 2880 × 1620
+from 1080p. **Crop** limits enhancement to the central iPad picture. Changing
+Crop keeps enhancement enabled and warms up the model for the new area.
+
+Capture stays at the selected resolution. The preview shows raw video during
+warm-up, then holds each enhanced image until the next is ready. When the model
+requires two tiles, CaptureView submits them together and uses a separate
+VideoToolbox session for each tile when available. While one frame is processing,
+only the newest capture waits. Enhancement is off by default and uses the system
+model without third-party packages or separately installed weights.
 
 ---
 
@@ -186,7 +211,7 @@ capture card as a camera, so it lights up.
 
 ## The source
 
-About a thousand lines in one file. The comments around the capture session are
+The capture session lives in `main.swift`. Its comments are
 worth reading before changing anything — several of them mark traps that cost days
 to find.
 
