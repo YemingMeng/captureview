@@ -128,6 +128,11 @@ and renders the icon into it. `package.sh` also makes a zip for copying to anoth
 
 Resolution and input device live in the **Video** and **Audio** menus.
 
+**Video → Pixel Format** lists the card’s supported YUV formats for the selected
+resolution. Choose **YUY2 (yuvs)** or **NV12 (420v)** to request native capture
+buffers. The choice is saved per device. **Automatic** uses the default
+uncompressed output and also applies when a saved format is unavailable.
+
 **Video → Capture Monitor** shows incoming fps and average time from the capture
 timestamp to the app’s video callback, updated once a second in windowed and
 full-screen previews. **Capture drops** counts frames AVFoundation reports as dropped.

@@ -304,6 +304,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var frameCount = 0
     private var lastTick = CFAbsoluteTimeGetCurrent()
     private var lastLoggedFPS = -100.0
+    private var lastPixelFormat: FourCharCode?
+    private var usesNativeVideoOutput = false
     private var lastDims: CMVideoDimensions?
     private var baseTitle = ""
 
@@ -466,7 +468,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if frameOutput == nil {
             let output = AVCaptureVideoDataOutput()
             output.alwaysDiscardsLateVideoFrames = true
-            output.videoSettings = nil          // device-native format, no conversion
+            output.videoSettings = nil          // AVFoundation’s default uncompressed output
             output.setSampleBufferDelegate(self, queue: frameQueue)
             if videoSession.canAddOutput(output) {
                 videoSession.addOutput(output)
@@ -502,10 +504,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
         tuneWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, let device = self.videoDevice, self.videoSession.isRunning else { return }
-            if let wanted = self.formatToFix(for: device) {
-                self.setActiveFormat(wanted, on: device)
+            let target = self.formatToFix(for: device) ?? device.activeFormat
+            let chosen = self.preferredPixelFormat(for: device).flatMap {
+                self.nativeFormats(for: device, matching: target)[$0]
+            }
+            let wanted = chosen ?? target
+            if wanted !== device.activeFormat { self.setActiveFormat(wanted, on: device) }
+            // An empty dictionary requests the device's native buffers. nil selects
+            // AVFoundation's default uncompressed format, which may have a different FourCC.
+            let native = chosen != nil && device.activeFormat === wanted
+            if native != self.usesNativeVideoOutput, let output = self.frameOutput {
+                output.videoSettings = native ? [:] : nil
+                self.usesNativeVideoOutput = native
             }
             self.pinFrameRate(on: device)
+            self.rebuildVideoMenu()
             let interval = self.fixedFrameInterval(device)
             self.frameQueue.async { self.captureMonitor?.measurements.frameInterval = interval }
         }
@@ -623,11 +636,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
         captureMonitor?.measurements.receive(pts: captured.seconds, latency: arrival)
         if let description = CMSampleBufferGetFormatDescription(sampleBuffer) {
             let dims = CMVideoFormatDescriptionGetDimensions(description)
-            if dims.width != lastDims?.width || dims.height != lastDims?.height {
+            let sizeChanged = dims.width != lastDims?.width || dims.height != lastDims?.height
+            let code = CMFormatDescriptionGetMediaSubType(description)
+            if sizeChanged || code != lastPixelFormat {
+                lastPixelFormat = code
+                logLine("frame \(dims.width)x\(dims.height) \(fourCCString(code))")
+            }
+            if sizeChanged {
                 lastDims = dims
-                let cc = fourCCString(CMFormatDescriptionGetMediaSubType(description))
                 let name = videoDevice?.localizedName ?? "CaptureView"
-                logLine("frame \(dims.width)x\(dims.height) \(cc)")
                 DispatchQueue.main.async {
                     // The pixel format stays in the log: the FourCC means nothing
                     // to a user, and the title bar is not the place for it.
@@ -901,6 +918,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate,
         addCropMenuItem()
         addEnhancementMenuItem()
         addMonitorMenuItem()
+        if let device = videoDevice { addPixelFormatMenu(for: device) }
 
         videoMenu.addItem(.separator())
         videoMenu.addItem(header("Resolution"))
@@ -1144,6 +1162,71 @@ extension Controller {
         preview.cropEnabled.toggle()
         updateWindowAspectRatio()
         if enhancementID != nil { startEnhancement() }
+        rebuildVideoMenu()
+    }
+}
+
+// MARK: - Native capture pixel formats
+
+private func pixelFormatName(_ code: FourCharCode) -> String? {
+    switch code {
+    case kCVPixelFormatType_422YpCbCr8_yuvs: return "YUY2 · 4:2:2 (yuvs)"
+    case kCVPixelFormatType_422YpCbCr8: return "UYVY · 4:2:2 (2vuy)"
+    case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange: return "NV12 · 4:2:0 (420v)"
+    case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange: return "NV12 · 4:2:0 (420f)"
+    default: return nil
+    }
+}
+
+extension Controller {
+    private func nativeFormats(for device: AVCaptureDevice, matching target: AVCaptureDevice.Format)
+        -> [FourCharCode: AVCaptureDevice.Format] {
+        let dims = formatDimensions(target)
+        var choices: [FourCharCode: AVCaptureDevice.Format] = [:]
+        for format in device.formats {
+            let size = formatDimensions(format)
+            let code = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+            guard size.width == dims.width, size.height == dims.height, pixelFormatName(code) != nil else { continue }
+            if let existing = choices[code] {
+                let fps = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+                let previous = existing.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+                if previous > fps || (previous == fps && format !== device.activeFormat) { continue }
+            }
+            choices[code] = format
+        }
+        return choices
+    }
+
+    private func preferredPixelFormat(for device: AVCaptureDevice) -> FourCharCode? {
+        (defaults.object(forKey: "pixelFormat.\(device.uniqueID)") as? NSNumber)?.uint32Value
+    }
+
+    private func addPixelFormatMenu(for device: AVCaptureDevice) {
+        let target = formatToFix(for: device) ?? device.activeFormat
+        let formats = nativeFormats(for: device, matching: target)
+        guard !formats.isEmpty else { return }
+        let item = videoMenu.addItem(withTitle: "Pixel Format", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: item.title)
+        item.submenu = menu
+        let preferred = preferredPixelFormat(for: device)
+        let selected = preferred.flatMap { formats[$0] == nil ? nil : $0 }
+        let automatic = menu.addItem(withTitle: "Automatic", action: #selector(selectPixelFormat(_:)), keyEquivalent: "")
+        automatic.target = self
+        automatic.state = selected == nil ? .on : .off
+        for code in formats.keys.sorted(by: { fourCCString($0) > fourCCString($1) }) {
+            guard let name = pixelFormatName(code) else { continue }
+            let option = menu.addItem(withTitle: name, action: #selector(selectPixelFormat(_:)), keyEquivalent: "")
+            option.target = self
+            option.representedObject = NSNumber(value: code)
+            option.state = selected == code ? .on : .off
+        }
+    }
+
+    @objc private func selectPixelFormat(_ sender: NSMenuItem) {
+        guard let device = videoDevice else { return }
+        defaults.set(sender.representedObject as? NSNumber, forKey: "pixelFormat.\(device.uniqueID)")
+        resetCaptureMonitor(awaitingTuning: true)
+        tuneDevice()
         rebuildVideoMenu()
     }
 }
